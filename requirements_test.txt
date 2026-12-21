@@ -1,3 +1,4 @@
 pytest-homeassistant-custom-component==0.13.375
+habluetooth==9.0.0  # 10.x removed recover_adapter, which the test plugin patches
 paho-mqtt==2.1.0
 ruff
