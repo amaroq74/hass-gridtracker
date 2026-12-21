@@ -156,7 +156,9 @@ class GridTrackerRuntime:
     def _check_state(self) -> None:
         state = self.station.state(time.time())
         if state == "idle" and self._last_state != "idle":
-            self._expire()
+            # Keep the alert history: GridTracker may keep publishing while WSJT-X is
+            # idle, and stations still on the air must not alert a second time.
+            self._expire(reset_alerts=False)
         self._last_state = state
         self._dispatch()
 
@@ -181,11 +183,12 @@ class GridTrackerRuntime:
         self._dispatch()
 
     @callback
-    def _expire(self) -> None:
+    def _expire(self, reset_alerts: bool = True) -> None:
         self._cancel_timer()
         self.roster = None
         self.matches = []
-        self._alerts.clear()
+        if reset_alerts:
+            self._alerts.clear()
 
     def _cancel_timer(self) -> None:
         if self._cancel_expiry is not None:

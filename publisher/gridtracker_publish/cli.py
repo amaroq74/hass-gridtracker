@@ -16,10 +16,11 @@ import logging
 import os
 import socket
 import ssl
+import threading
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-import paho.mqtt.publish
+import paho.mqtt.client as mqtt
 
 LOG_NAME = "gridtracker-publish.log"
 _TRUE = {"1", "true", "yes", "on"}
@@ -43,25 +44,31 @@ def publish(
     tls: bool,
     timeout: float = 5.0,
 ) -> None:
-    """Publish once, retained, QoS 1; raises on failure."""
+    """Publish once, retained, QoS 1, giving up after `timeout` seconds; raises on failure."""
     socket.setdefaulttimeout(timeout)
-    chatter = io.StringIO()  # paho prints on disconnect; keep the console silent
-    try:
-        with contextlib.redirect_stdout(chatter), contextlib.redirect_stderr(chatter):
-            paho.mqtt.publish.single(
-                topic,
-                payload,
-                qos=1,
-                retain=True,
-                hostname=host,
-                port=port,
-                auth={"username": username, "password": password} if username else None,
-                tls={"tls_version": ssl.PROTOCOL_TLS_CLIENT} if tls else None,
-                keepalive=10,
-            )
-    finally:
-        if text := chatter.getvalue().strip():
-            _LOGGER.info("paho: %s", text)
+    chatter = io.StringIO()  # paho may print; keep the console silent
+    connected = threading.Event()
+    with contextlib.redirect_stdout(chatter), contextlib.redirect_stderr(chatter):
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+        client.on_connect = lambda *args: connected.set()
+        if username:
+            client.username_pw_set(username, password)
+        if tls:
+            client.tls_set(tls_version=ssl.PROTOCOL_TLS_CLIENT)
+        try:
+            client.connect(host, port, keepalive=10)
+            client.loop_start()
+            if not connected.wait(timeout):
+                raise TimeoutError(f"no answer from {host}:{port} within {timeout} s")
+            info = client.publish(topic, payload, qos=1, retain=True)
+            info.wait_for_publish(timeout)
+            if not info.is_published():
+                raise TimeoutError(f"{host}:{port} did not confirm the publish")
+        finally:
+            client.disconnect()
+            client.loop_stop()
+            if text := chatter.getvalue().strip():
+                _LOGGER.info("paho: %s", text)
 
 
 def _args(argv: list[str] | None) -> argparse.Namespace:
@@ -69,7 +76,11 @@ def _args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="gridtracker-publish", add_help=True)
     parser.add_argument("--file", default="cr-alert.json")
     parser.add_argument("--host", default=env.get("MQTT_HOST", "localhost"))
-    parser.add_argument("--port", type=int, default=int(env.get("MQTT_PORT", "1883")))
+    try:
+        default_port = int(env.get("MQTT_PORT", "1883"))
+    except ValueError:
+        raise ValueError(f"MQTT_PORT is not a number: {env['MQTT_PORT']!r}") from None
+    parser.add_argument("--port", type=int, default=default_port)
     parser.add_argument("--username", default=env.get("MQTT_USERNAME"))
     parser.add_argument("--password", default=env.get("MQTT_PASSWORD"))
     parser.add_argument(
@@ -92,9 +103,17 @@ def _setup_log(path: Path) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    logging.raiseExceptions = False  # a logging failure must never reach the console
+    problem = io.StringIO()
     try:
-        args = _args(argv)
-    except SystemExit:
+        with contextlib.redirect_stdout(problem), contextlib.redirect_stderr(problem):
+            args = _args(argv)
+    except (SystemExit, Exception) as err:  # noqa: BLE001 - bad flags or environment
+        try:
+            _setup_log(Path(LOG_NAME).resolve())
+            _LOGGER.error("bad arguments: %s %s", problem.getvalue().strip(), err or "")
+        except OSError:
+            pass
         return 0
     roster = Path(args.file).resolve()
     try:

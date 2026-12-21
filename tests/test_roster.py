@@ -195,3 +195,17 @@ def test_event_data():
         event_data(every, "mi")["message"]
         == "Callsign VK0EK seen, Zone 29 seen, State HI seen"
     )
+
+
+def test_wanted_lists_limited_after_normalising():
+    """The stored list is shown joined with ', ' (and states expand to US-XX): that must fit 255."""
+    many_states = "CA,OR,WA,NV,AZ,UT,ID,MT,WY,CO,NM,TX,OK,KS,NE,SD,ND,MN,IA,MO,AR,LA,MS,AL,GA,FL,SC,NC,TN,KY,VA,WV,OH,IN,IL,MI,WI,PA,NY,VT,NH,ME,MA,RI,CT,NJ,DE,MD,AK,HI"
+    assert len(many_states) < 255
+    with pytest.raises(ValueError, match="255"):
+        parse_wanted_states(many_states)
+    calls = ",".join(f"K{i}ABC" for i in range(10, 46))
+    assert len(calls) <= 255
+    with pytest.raises(ValueError, match="255"):
+        parse_wanted_calls(calls)
+    zones = ",".join(str(z) for z in range(1, 41))
+    assert parse_wanted_zones(zones) == list(range(1, 41))  # 40 zones fit

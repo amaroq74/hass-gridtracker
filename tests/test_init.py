@@ -179,3 +179,25 @@ async def test_set_wanted_does_not_reload(hass: HomeAssistant, mqtt_mock, free_p
     reload.assert_not_called()
     assert entry.options[CONF_WANTED_CALLS] == ["KA0SPM"]
     assert [e.data["call"] for e in events] == ["KA0SPM"]
+
+
+@mqtt_timers
+async def test_idle_does_not_realert_stations_still_on_air(
+    hass: HomeAssistant, mqtt_mock, free_port
+):
+    """Listen -> idle (e.g. an hour without activity) while GridTracker keeps publishing: no duplicate alerts."""
+    events = async_capture_events(hass, EVENT_WANTED)
+    entry = await _gt_entry(hass, free_port, **{CONF_WANTED_CALLS: ["KA0SPM"]})
+    await send_udp(hass, free_port, encode_status())
+    async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
+    await hass.async_block_till_done()
+    assert len(events) == 1
+    await send_udp(hass, free_port, encode_close())  # state -> idle, roster cleared
+    assert entry.runtime_data.roster is None
+    async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
+    await hass.async_block_till_done()
+    assert len(events) == 1  # KA0SPM never left the air
+    async_fire_mqtt_message(hass, TOPIC, roster_payload(now(), KA0SPM=None))
+    async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
+    await hass.async_block_till_done()
+    assert len(events) == 2  # it left and came back

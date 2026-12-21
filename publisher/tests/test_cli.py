@@ -122,15 +122,105 @@ def test_log_rotates(calls, roster_file):
 
 def test_library_output_is_captured_not_printed(monkeypatch, roster_file, capsys):
     """paho prints to stdout on disconnect; that must go to the log, not the console."""
-    import paho.mqtt.publish
+    import paho.mqtt.client
 
-    def chatty_single(*args, **kwargs):
-        print("Client is not connected. Socket: None)")
+    class ChattyClient:
+        def __init__(self, *args, **kwargs):
+            self.on_connect = None
 
-    monkeypatch.setattr(paho.mqtt.publish, "single", chatty_single)
+        def connect(self, *args, **kwargs):
+            self.on_connect(self, None, None, 0, None)
+
+        def publish(self, *args, **kwargs):
+            class Info:
+                def wait_for_publish(self, timeout=None):
+                    pass
+
+                def is_published(self):
+                    return True
+
+            return Info()
+
+        def disconnect(self):
+            print("Client is not connected. Socket: None)")
+
+        def loop_start(self):
+            pass
+
+        def loop_stop(self):
+            pass
+
+    monkeypatch.setattr(paho.mqtt.client, "Client", ChattyClient)
     assert cli.main(["--file", str(roster_file)]) == 0
     assert capsys.readouterr() == ("", "")
-    assert (
-        "Client is not connected"
-        in (roster_file.parent / "gridtracker-publish.log").read_text()
-    )
+    log = (roster_file.parent / "gridtracker-publish.log").read_text()
+    assert "Client is not connected" in log
+    assert "published 1 stations" in log
+
+
+class _NoAckClient:
+    """Connects but never gets a PUBACK (broker dropped the connection mid-publish)."""
+
+    def __init__(self, *args, **kwargs):
+        self.calls = []
+
+    def __getattr__(self, name):
+        def record(*args, **kwargs):
+            self.calls.append(name)
+            if name == "loop_forever":
+                raise AssertionError("loop_forever would block forever")
+            if name == "publish":
+                return _NoAckInfo()
+            return 0
+
+        return record
+
+
+class _NoAckInfo:
+    rc = 0
+
+    def wait_for_publish(self, timeout=None):
+        import time
+
+        time.sleep(min(timeout or 0, 0.2))
+
+    def is_published(self):
+        return False
+
+
+def test_publish_gives_up_without_ack(monkeypatch):
+    import time
+
+    import paho.mqtt.client
+
+    monkeypatch.setattr(paho.mqtt.client, "Client", _NoAckClient)
+    start = time.monotonic()
+    with pytest.raises(TimeoutError):
+        cli.publish(
+            "{}",
+            "t",
+            host="h",
+            port=1883,
+            username=None,
+            password=None,
+            tls=False,
+            timeout=0.2,
+        )
+    assert time.monotonic() - start < 3
+
+
+def test_bad_flag_is_logged_not_printed(calls, roster_file, monkeypatch, capsys):
+    monkeypatch.chdir(roster_file.parent)
+    assert cli.main(["--hots", "x"]) == 0
+    assert capsys.readouterr() == ("", "")
+    assert calls == []
+    assert "ERROR" in (roster_file.parent / "gridtracker-publish.log").read_text()
+
+
+def test_bad_port_env_is_logged_not_raised(calls, roster_file, monkeypatch, capsys):
+    monkeypatch.chdir(roster_file.parent)
+    monkeypatch.setenv("MQTT_PORT", "abc")
+    assert cli.main([]) == 0
+    assert capsys.readouterr() == ("", "")
+    assert calls == []
+    assert "MQTT_PORT" in (roster_file.parent / "gridtracker-publish.log").read_text()

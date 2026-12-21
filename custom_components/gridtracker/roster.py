@@ -106,12 +106,22 @@ def _dedupe(items: list) -> list:
     return list(dict.fromkeys(items))
 
 
+def _fits(items: list) -> list:
+    """The list is shown joined with ', '; that must fit an HA state (255 characters)."""
+    shown = ", ".join(str(item) for item in items)
+    if len(shown) > MAX_STATE_LEN:
+        raise ValueError(
+            f"too many entries: {len(shown)} characters when listed, limit {MAX_STATE_LEN}"
+        )
+    return items
+
+
 def parse_wanted_calls(text: str) -> list[str]:
     calls = _tokens(text)
     for call in calls:
         if not _CALL.match(call):
             raise ValueError(f"not a callsign: {call}")
-    return _dedupe(calls)
+    return _fits(_dedupe(calls))
 
 
 def parse_wanted_zones(text: str) -> list[int]:
@@ -121,7 +131,7 @@ def parse_wanted_zones(text: str) -> list[int]:
         if zone is None or not 1 <= zone <= 40:
             raise ValueError(f"not a CQ zone (1-40): {token}")
         zones.append(zone)
-    return sorted(set(zones))
+    return _fits(sorted(set(zones)))
 
 
 def parse_wanted_states(text: str) -> list[str]:
@@ -131,7 +141,7 @@ def parse_wanted_states(text: str) -> list[str]:
         if not _STATE.match(code):
             raise ValueError(f"not a state code (e.g. CA or CA-BC): {token}")
         states.append(code)
-    return sorted(set(states))
+    return _fits(sorted(set(states)))
 
 
 def format_calls(items: list[str]) -> str:
