@@ -47,7 +47,7 @@ from .wsjtx import parse_packet
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS: list[Platform] = []
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.TEXT]
 TICK = timedelta(seconds=15)
 
 type GridTrackerConfigEntry = ConfigEntry[GridTrackerRuntime]
