@@ -1,0 +1,91 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "GridTracker",
+        "description": "Listen for WSJT-X on a UDP port and, optionally, read GridTracker2's call roster from MQTT.",
+        "data": {
+          "port": "WSJT-X UDP port",
+          "use_gridtracker": "Use the GridTracker roster (needs MQTT)",
+          "topic": "Roster MQTT topic",
+          "distance_unit": "Distance unit used by GridTracker",
+          "idle_timeout": "Idle after no activity for"
+        }
+      }
+    },
+    "error": {
+      "mqtt_missing": "The GridTracker roster needs Home Assistant's MQTT integration. Set it up first, or turn the roster off."
+    },
+    "abort": {
+      "already_configured": "GridTracker is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "GridTracker",
+        "data": {
+          "port": "WSJT-X UDP port",
+          "use_gridtracker": "Use the GridTracker roster (needs MQTT)",
+          "topic": "Roster MQTT topic",
+          "distance_unit": "Distance unit used by GridTracker",
+          "idle_timeout": "Idle after no activity for"
+        }
+      }
+    },
+    "error": {
+      "mqtt_missing": "The GridTracker roster needs Home Assistant's MQTT integration. Set it up first, or turn the roster off."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "wsjtx_state": {
+        "name": "WSJT-X state",
+        "state": {
+          "idle": "Idle",
+          "listen": "Listen",
+          "enabled": "Enabled",
+          "transmit": "Transmit"
+        }
+      },
+      "band": {
+        "name": "Band"
+      },
+      "dial_frequency": {
+        "name": "Dial frequency"
+      },
+      "mode": {
+        "name": "Mode"
+      },
+      "roster_stations": {
+        "name": "Roster stations"
+      },
+      "longest_distance": {
+        "name": "Longest distance"
+      },
+      "last_roster": {
+        "name": "Last roster"
+      },
+      "wanted_calls_seen": {
+        "name": "Wanted calls seen"
+      },
+      "wanted_cq_zones_seen": {
+        "name": "Wanted CQ zones seen"
+      },
+      "wanted_states_seen": {
+        "name": "Wanted states seen"
+      }
+    },
+    "text": {
+      "wanted_callsigns": {
+        "name": "Wanted callsigns"
+      },
+      "wanted_cq_zones": {
+        "name": "Wanted CQ zones"
+      },
+      "wanted_states": {
+        "name": "Wanted states"
+      }
+    }
+  }
+}
