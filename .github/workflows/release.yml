@@ -16,13 +16,24 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - run: pip install -r requirements_test.txt "./publisher[dev]"
+      - run: pip install -r requirements_test.txt
       - run: ruff check .
+      - run: ruff format --check .
       - run: pytest
+
+  publisher:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      # Separate environment: the Home Assistant test plugin rejects non-HA tests.
+      - run: pip install "./publisher[dev]"
       - run: cd publisher && pytest
 
   release:
-    needs: test
+    needs: [test, publisher]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
