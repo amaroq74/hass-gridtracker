@@ -1,0 +1,14 @@
+{
+  "domain": "gridtracker",
+  "name": "GridTracker",
+  "after_dependencies": ["mqtt"],
+  "codeowners": ["@amaroq74"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/amaroq74/hass-gridtracker",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/amaroq74/hass-gridtracker/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
