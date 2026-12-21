@@ -16,7 +16,7 @@
 - Layout and tooling copied from `~/projects/hass-satpasses`: `custom_components/<domain>/`, `tests/`, `requirements_test.txt` (`pytest-homeassistant-custom-component==0.13.375`, `ruff`), `pyproject.toml` (`asyncio_mode = "auto"`, ruff `target-version = "py314"`), `hacs.json` (`"homeassistant": "2026.10.4"`, `render_readme: true`), CI (pytest + ruff check/format + hassfest + HACS action), tag-triggered release checking the tag against the manifest version.
 - `manifest.json`: `"config_flow": true`, `"iot_class": "local_push"`, `"integration_type": "service"`, `"dependencies": []`, `"after_dependencies": ["mqtt"]`, `"requirements": []`, `"codeowners": ["@amaroq74"]`.
 - No third-party Python requirements in the integration (own WSJT-X parser).
-- Event name `gridtracker_wanted_station`; event data keys exactly: `call, band, mode, freq, cqz, grid, dxcc_name, distance, distance_unit, reasons, message`; `reasons` ⊆ `["call", "cq_zone"]`; message format `"<CALL> on <band>[, CQ zone <n>]"`.
+- Event name `gridtracker_wanted_station`; event data keys exactly: `call, band, mode, freq, cqz, grid, dxcc_name, state, distance, distance_unit, reasons, message`; `reasons` ⊆ `["call", "cq_zone", "state"]` (in that order); message format `"<CALL> on <band>[, CQ zone <n>][, <state>]"` — the zone part only when `"cq_zone"` is a reason, the state part only when `"state"` is.
 - WSJT-X state values exactly `idle`, `listen`, `enabled`, `transmit` (enum sensor, translated).
 - HA state strings ≤ 255 characters everywhere.
 - Constants: default UDP port `2237`; default roster topic `gridtracker/+/roster`; default distance unit `mi`; default idle timeout `60` min; silence-to-idle `60` s; stale/expiry `600` s.
@@ -132,25 +132,26 @@ Bands (Hz, inclusive): 160m 1.8–2.0 M, 80m 3.5–4.0 M, 60m 5.25–5.45 M, 40m
 
 **Files:** Create `custom_components/gridtracker/roster.py`, `tests/test_roster.py`, `tests/fixtures/roster.json`, `tests/roster_util.py`
 
-Fixture `tests/fixtures/roster.json`: three entries taken from the real 2026-12-20 capture, with all their real fields (take the field set from any file in `spike/snapshots/`): `W1AC` (`callFlags {"worked": true, "confirmed": true}`, `cqz "05"`, `distance 1478`, `grid "EM28"`, `band "40m"`, `mode "FT8"`), `KA0SPM` (`callFlags {}`, `cqz "04"`, `distance 1595`, `grid "EM37"`), `WB4EWS` (`callFlags {}`, `cqz "05"`, `distance 0`, `grid ""`). `tests/roster_util.py`: `def roster_payload(now: float, **entries_override) -> bytes` loads the fixture, sets every entry's `age` to `int(now)`, applies overrides (`{call: dict | None}`; `None` removes the entry) and returns JSON bytes.
+Fixture `tests/fixtures/roster.json`: three entries taken from the real 2026-12-20 capture, with all their real fields (take the field set from any file in `spike/snapshots/`): `W1AC` (`callFlags {"worked": true, "confirmed": true}`, `cqz "05"`, `distance 1478`, `grid "EM28"`, `state "US-KS"`, `band "40m"`, `mode "FT8"`), `KA0SPM` (`callFlags {}`, `cqz "04"`, `distance 1595`, `grid "EM37"`), `WB4EWS` (`callFlags {}`, `cqz "05"`, `distance 0`, `grid ""`). `tests/roster_util.py`: `def roster_payload(now: float, **entries_override) -> bytes` loads the fixture, sets every entry's `age` to `int(now)`, applies overrides (`{call: dict | None}`; `None` removes the entry) and returns JSON bytes.
 
 **Interfaces:**
 - Produces:
   ```python
-  @dataclass(frozen=True) class Station: call: str; band: str; mode: str; freq: int | None; cqz: int | None; grid: str; dxcc_name: str; distance: float | None; worked: bool; heard: float   # epoch s from "age"
+  @dataclass(frozen=True) class Station: call: str; band: str; mode: str; freq: int | None; cqz: int | None; grid: str; dxcc_name: str; state: str | None; distance: float | None; worked: bool; heard: float   # epoch s from "age"
   @dataclass(frozen=True) class Roster: stations: dict[str, Station]; received: float
   def parse_roster(payload: bytes | str, now: float, max_age_s: float = 600) -> Roster | None
   def parse_wanted_calls(text: str) -> list[str]          # raises ValueError on >255 chars or bad call
   def parse_wanted_zones(text: str) -> list[int]          # raises ValueError on >255 chars or zone outside 1–40
+  def parse_wanted_states(text: str) -> list[str]         # "ca, CA-BC" -> ["CA-BC", "US-CA"]; raises ValueError on >255 chars or bad code
   def format_calls(calls: list[str]) -> str               # "A, B"; trimmed to ≤255 with ", +N more"
-  @dataclass(frozen=True) class Match: station: Station; reasons: tuple[str, ...]   # ("call",), ("cq_zone",) or both
-  def match_roster(roster: Roster | None, calls: list[str], zones: list[int]) -> list[Match]   # roster order
+  @dataclass(frozen=True) class Match: station: Station; reasons: tuple[str, ...]   # subset of ("call", "cq_zone", "state"), in that order
+  def match_roster(roster: Roster | None, calls: list[str], zones: list[int], states: list[str]) -> list[Match]   # roster order
   def event_data(match: Match, distance_unit: str) -> dict
   class AlertTracker:
       def update(self, matches: list[Match]) -> list[Match]   # returns matches whose call was not in the previous update
       def clear(self) -> None
   ```
-Parsing rules: `cqz` → `int(str.strip())` else `None`; `worked` = `callFlags.worked is True`; `distance` float or `None`; `heard` = `age` (int) else `0`; entry not a dict → skipped. Payload not a JSON object → `None`. Stale: if the newest `heard` is older than `now - max_age_s` → `None` (an empty object `{}` is a valid empty roster). Calls: split on commas/whitespace, upper-case, de-duplicate preserving order, each must match `^[A-Z0-9/]{3,15}$`. Zones: split likewise, ints, de-duplicated, sorted.
+Parsing rules: `cqz` → `int(str.strip())` else `None`; `worked` = `callFlags.worked is True`; `distance` float or `None`; `heard` = `age` (int) else `0`; entry not a dict → skipped. Payload not a JSON object → `None`. Stale: if the newest `heard` is older than `now - max_age_s` → `None` (an empty object `{}` is a valid empty roster). Calls: split on commas/whitespace, upper-case, de-duplicate preserving order, each must match `^[A-Z0-9/]{3,15}$`. Zones: split likewise, ints, de-duplicated, sorted. States: split likewise, upper-case; 2 letters → `"US-" + s`; must then match `^[A-Z]{2}-[A-Z0-9]{1,3}$`; de-duplicated, sorted. Station `state`: the roster's `state` string upper-cased, or `None`.
 
 - [ ] **Step 1: Write failing tests:**
   - `test_parse_roster_fixture`: `parse_roster(roster_payload(now), now)` → 3 stations; `W1AC` has `worked is True`, `cqz == 5`, `distance == 1478`; `KA0SPM.cqz == 4`.
@@ -159,10 +160,11 @@ Parsing rules: `cqz` → `int(str.strip())` else `None`; `worked` = `callFlags.w
   - `test_parse_roster_stale`: newest `age` = now − 601 → `None`; now − 599 → Roster.
   - `test_parse_wanted_calls`: `"ri1fjl, VK0EK  ri1fjl"` → `["RI1FJL", "VK0EK"]`; `"bad call!"` and a 256-char string raise `ValueError`.
   - `test_parse_wanted_zones`: `"23, 5 23"` → `[5, 23]`; `"0"`, `"41"`, `"x"` raise.
-  - `test_match_rules`: unworked RI1FJL matches `("call",)`; unworked station in zone 23 matches `("cq_zone",)`; both → `("call", "cq_zone")`; a worked wanted call does not match; `match_roster(None, …) == []`.
+  - `test_parse_wanted_states`: `"ca, CA-BC tx ca"` → `["CA-BC", "US-CA", "US-TX"]`; `"California"`, `"C"`, `"US-"` raise.
+  - `test_match_rules`: unworked RI1FJL matches `("call",)`; unworked station in zone 23 matches `("cq_zone",)`; unworked station with `state "US-KS"` and wanted states `["US-KS"]` matches `("state",)`; all three → `("call", "cq_zone", "state")`; a worked wanted call does not match; a station with `state None` never matches a state rule; `match_roster(None, …) == []`.
   - `test_alert_tracker_once_per_appearance`: update([A]) → [A]; update([A, B]) → [B]; update([B]) → []; update([A, B]) → [A]; `clear()` then update([B]) → [B].
   - `test_format_calls_trims`: 60 calls → length ≤ 255 and ends with `"+N more"` with the right N.
-  - `test_event_data`: keys exactly as Global Constraints; message `"RI1FJL on 20m, CQ zone 17"` for a zone+call match, `"RI1FJL on 20m"` when `cqz is None`.
+  - `test_event_data`: keys exactly as Global Constraints; message `"RI1FJL on 20m, CQ zone 17"` for a zone+call match, `"RI1FJL on 20m"` for a call-only match, `"K6JO on 20m, US-CA"` for a state-only match.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement `roster.py`. **Step 4:** Run `pytest tests/test_roster.py -v && ruff check .` → PASS.
 - [ ] **Step 5:** Commit `"Add roster parsing, wanted lists, matching and alert tracking"`.
 
@@ -172,10 +174,10 @@ Parsing rules: `cqz` → `int(str.strip())` else `None`; `worked` = `callFlags.w
 
 **Interfaces:**
 - Consumes: Tasks 1–3.
-- Produces (`const.py` keys): `CONF_PORT="port"`, `CONF_USE_GRIDTRACKER="use_gridtracker"`, `CONF_TOPIC="topic"`, `CONF_DISTANCE_UNIT="distance_unit"`, `CONF_IDLE_TIMEOUT="idle_timeout"` (minutes), `CONF_WANTED_CALLS="wanted_calls"` (list[str]), `CONF_WANTED_ZONES="wanted_zones"` (list[int]); `SIGNAL_UPDATE = "gridtracker_update_{entry_id}"`; `EVENT_WANTED = "gridtracker_wanted_station"`.
-- Produces (`__init__.py`): `class GridTrackerRuntime` stored as `entry.runtime_data` with: `station: StationTracker`, `roster: Roster | None`, `matches: list[Match]`, `available_roster: bool` (property), `state(now) -> str`, `async def async_set_wanted(calls: list[str] | None = None, zones: list[int] | None = None) -> None` (updates entry options without reloading, re-evaluates, fires events for new matches, dispatches `SIGNAL_UPDATE`).
+- Produces (`const.py` keys): `CONF_PORT="port"`, `CONF_USE_GRIDTRACKER="use_gridtracker"`, `CONF_TOPIC="topic"`, `CONF_DISTANCE_UNIT="distance_unit"`, `CONF_IDLE_TIMEOUT="idle_timeout"` (minutes), `CONF_WANTED_CALLS="wanted_calls"` (list[str]), `CONF_WANTED_ZONES="wanted_zones"` (list[int]), `CONF_WANTED_STATES="wanted_states"` (list[str]); `SIGNAL_UPDATE = "gridtracker_update_{entry_id}"`; `EVENT_WANTED = "gridtracker_wanted_station"`.
+- Produces (`__init__.py`): `class GridTrackerRuntime` stored as `entry.runtime_data` with: `station: StationTracker`, `roster: Roster | None`, `matches: list[Match]`, `available_roster: bool` (property), `state(now) -> str`, `async def async_set_wanted(calls: list[str] | None = None, zones: list[int] | None = None, states: list[str] | None = None) -> None` (updates entry options without reloading, re-evaluates, fires events for new matches, dispatches `SIGNAL_UPDATE`).
 
-Behaviour: setup binds `asyncio` UDP datagram endpoint on `0.0.0.0:<port>`; `OSError` → `ConfigEntryNotReady(f"UDP port {port} in use")`. Each datagram → `parse_packet` → `station.update` → dispatch. A 15 s `async_track_time_interval` re-dispatches so idle transitions appear without packets. If `use_gridtracker`: `mqtt.async_subscribe(topic, callback, encoding=None)` (fail setup with `ConfigEntryNotReady` if MQTT not loaded); each message → `parse_roster(payload, now)`; accepted → store, `matches = match_roster(...)`, `AlertTracker.update` → fire `EVENT_WANTED` per new match with `event_data`, schedule expiry 600 s later (cancel previous). Expiry, or station state becoming `idle`, → roster `None`, matches `[]`, `AlertTracker.clear()`, dispatch. Options update listener reloads the entry **only** if a key other than `wanted_calls`/`wanted_zones` changed.
+Behaviour: setup binds `asyncio` UDP datagram endpoint on `0.0.0.0:<port>`; `OSError` → `ConfigEntryNotReady(f"UDP port {port} in use")`. Each datagram → `parse_packet` → `station.update` → dispatch. A 15 s `async_track_time_interval` re-dispatches so idle transitions appear without packets. If `use_gridtracker`: `mqtt.async_subscribe(topic, callback, encoding=None)` (fail setup with `ConfigEntryNotReady` if MQTT not loaded); each message → `parse_roster(payload, now)`; accepted → store, `matches = match_roster(...)`, `AlertTracker.update` → fire `EVENT_WANTED` per new match with `event_data`, schedule expiry 600 s later (cancel previous). Expiry, or station state becoming `idle`, → roster `None`, matches `[]`, `AlertTracker.clear()`, dispatch. Options update listener reloads the entry **only** if a key other than `wanted_calls`/`wanted_zones`/`wanted_states` changed.
 
 Config flow: single instance (`async_set_unique_id(DOMAIN)`), one step with port (1–65535), use_gridtracker (bool, default True), topic, distance_unit (`mi`/`km`), idle_timeout (1–1440). Error `mqtt_missing` if use_gridtracker and the MQTT integration isn't set up. Options flow: same fields, defaults from current options/data.
 
@@ -210,16 +212,18 @@ Entities (device "GridTracker", identifiers `{(DOMAIN, entry_id)}`, `has_entity_
 | `last_roster` | sensor | `device_class timestamp` of `roster.received`; unavailable unless roster |
 | `wanted_calls_seen` | sensor | `format_calls([m.station.call for m in matches if "call" in m.reasons])`; attributes `count`, `stations` (list of `event_data`); unavailable unless roster |
 | `wanted_zones_seen` | sensor | zones matched (ascending, `", "`-joined, trimmed like `format_calls`); attributes `count`, `zones` ({zone: [calls]}); unavailable unless roster |
+| `wanted_states_seen` | sensor | states matched (ascending, `", "`-joined, trimmed like `format_calls`); attributes `count`, `states` ({state: [calls]}); unavailable unless roster |
 | `wanted_calls` | text | native value `", ".join(calls)`, `max=255`, `mode text`; `async_set_value` parses with `parse_wanted_calls` (ValueError → `ServiceValidationError`) then `runtime.async_set_wanted(calls=…)` |
 | `wanted_zones` | text | same with zones |
+| `wanted_states` | text | same with states (`parse_wanted_states`) |
 
 Roster-derived sensors are only created when `use_gridtracker` is on.
 
 - [ ] **Step 1: Write failing tests:**
-  - `test_entities_created`: all 11 entity ids exist with GridTracker on; only `state`, `band`, `dial_frequency`, `mode`, and the two text entities with it off.
+  - `test_entities_created`: all 13 entity ids exist with GridTracker on; only `state`, `band`, `dial_frequency`, `mode`, and the three text entities with it off.
   - `test_state_sensor_follows_udp`: Status with tx_enabled → `sensor.gridtracker_wsjt_x_state` state `enabled`; band `20m`; dial frequency `14.074`.
   - `test_roster_sensors_unavailable_until_roster`, then after a fixture roster: `roster_stations` = entry count, `longest_distance` = max distance.
-  - `test_wanted_seen_sensors`: fixture roster; wanted calls `KA0SPM`, zones `5` → calls-seen state `"KA0SPM"`; zones-seen state `"5"` with attribute `zones == {5: ["WB4EWS"]}` (W1AC is in zone 5 but worked, so excluded); calls-seen attribute `count == 1`.
+  - `test_wanted_seen_sensors`: fixture roster; wanted calls `KA0SPM`, zones `5` → calls-seen state `"KA0SPM"`; zones-seen state `"5"` with attribute `zones == {5: ["WB4EWS"]}` (W1AC is in zone 5 but worked, so excluded); calls-seen attribute `count == 1`; with wanted states `KS` → states-seen state `""` (W1AC in US-KS is worked); with wanted states `MO` and the fixture's `KA0SPM` given `"state": "US-MO"` via a `roster_payload` override → states-seen `"US-MO"`.
   - `test_wanted_edit_reevaluates_roster`: roster in place with KA0SPM unworked; set text `wanted_calls` to `"ka0spm"` → state `KA0SPM`, one event; set it to `""` → calls-seen `""`, no new event; set back → event fires again.
   - `test_text_rejects_too_long`: 256 chars → `ServiceValidationError`, value unchanged.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run `pytest -v && ruff check . && ruff format --check .` → PASS.
