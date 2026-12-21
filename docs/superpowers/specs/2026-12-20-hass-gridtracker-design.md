@@ -136,15 +136,17 @@ supported setup; the README says so).
 WSJT-X state becomes `idle`. On expiry the roster is cleared (so all matches end and their alerts reset) and the
 roster-derived sensors become unavailable — that is how "the hook stopped" shows in HA.
 
-**Wanted rules (HA-side, option A):** a station matches when `callFlags.worked` is not true **and** either its
-callsign is in *wanted callsigns* (case-insensitive exact match) or its `cqz`, parsed as an integer, is in
+**Wanted rules (HA-side, option A):** the three rules are alternatives (OR): a station matches when
+`callFlags.worked` is not true **and** any of: its callsign is in *wanted callsigns* (case-insensitive exact match) or its `cqz`, parsed as an integer, is in
 *wanted CQ zones*, or its `state` (ISO 3166-2 code from GridTracker, e.g. `US-CA`, `CA-BC`; `null` outside
 the US/Canada) is in *wanted states*. GridTracker's own `shouldRosterAlert`/`hunting` are ignored for alerting.
 
 **Alerting (decided with the user):** an HA event `gridtracker_wanted_station` fires **once** when a matching
 station first appears in the roster, with data: `call`, `band`, `mode`, `freq`, `cqz` (int), `grid`,
 `dxcc_name`, `state`, `distance`, `distance_unit`, `reasons` (subset of `["call", "cq_zone", "state"]`) and
-`message` (e.g. `RI1FJL on 20m, CQ zone 17` or `K6JO on 20m, US-CA`). It does not fire again for that station while it remains in consecutive rosters.
+`message`, one phrase per matching rule in the order call, zone, state, joined with `", "`: `Callsign RI1FJL seen`,
+`Zone 17 seen`, `State CA seen` (US states without the `US-` prefix; other codes in full, e.g.
+`State CA-BC seen`); e.g. `Callsign RI1FJL seen, Zone 17 seen` (user's wording). It does not fire again for that station while it remains in consecutive rosters.
 When the station is absent from an accepted roster, or the roster expires, it is reset and will fire again if
 it reappears. A station matching several rules fires one event with all its reasons. Changing the wanted lists
 re-evaluates the current roster immediately: newly matching stations fire, stations that no longer match are

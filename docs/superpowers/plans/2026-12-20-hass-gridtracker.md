@@ -16,7 +16,7 @@
 - Layout and tooling copied from `~/projects/hass-satpasses`: `custom_components/<domain>/`, `tests/`, `requirements_test.txt` (`pytest-homeassistant-custom-component==0.13.375`, `ruff`), `pyproject.toml` (`asyncio_mode = "auto"`, ruff `target-version = "py314"`), `hacs.json` (`"homeassistant": "2026.10.4"`, `render_readme: true`), CI (pytest + ruff check/format + hassfest + HACS action), tag-triggered release checking the tag against the manifest version.
 - `manifest.json`: `"config_flow": true`, `"iot_class": "local_push"`, `"integration_type": "service"`, `"dependencies": []`, `"after_dependencies": ["mqtt"]`, `"requirements": []`, `"codeowners": ["@amaroq74"]`.
 - No third-party Python requirements in the integration (own WSJT-X parser).
-- Event name `gridtracker_wanted_station`; event data keys exactly: `call, band, mode, freq, cqz, grid, dxcc_name, state, distance, distance_unit, reasons, message`; `reasons` ⊆ `["call", "cq_zone", "state"]` (in that order); message format `"<CALL> on <band>[, CQ zone <n>][, <state>]"` — the zone part only when `"cq_zone"` is a reason, the state part only when `"state"` is.
+- Event name `gridtracker_wanted_station`; event data keys exactly: `call, band, mode, freq, cqz, grid, dxcc_name, state, distance, distance_unit, reasons, message`; `reasons` ⊆ `["call", "cq_zone", "state"]` (in that order); message = one phrase per reason in the order call, zone, state, joined with `", "`: `"Callsign <CALL> seen"`, `"Zone <n> seen"` (n without leading zero), `"State <S> seen"` where S is the state code with a leading `US-` removed (e.g. `US-CA` → `CA`, `CA-BC` stays `CA-BC`). The three rules are alternatives (OR).
 - WSJT-X state values exactly `idle`, `listen`, `enabled`, `transmit` (enum sensor, translated).
 - HA state strings ≤ 255 characters everywhere.
 - Constants: default UDP port `2237`; default roster topic `gridtracker/+/roster`; default distance unit `mi`; default idle timeout `60` min; silence-to-idle `60` s; stale/expiry `600` s.
@@ -164,7 +164,7 @@ Parsing rules: `cqz` → `int(str.strip())` else `None`; `worked` = `callFlags.w
   - `test_match_rules`: unworked RI1FJL matches `("call",)`; unworked station in zone 23 matches `("cq_zone",)`; unworked station with `state "US-KS"` and wanted states `["US-KS"]` matches `("state",)`; all three → `("call", "cq_zone", "state")`; a worked wanted call does not match; a station with `state None` never matches a state rule; `match_roster(None, …) == []`.
   - `test_alert_tracker_once_per_appearance`: update([A]) → [A]; update([A, B]) → [B]; update([B]) → []; update([A, B]) → [A]; `clear()` then update([B]) → [B].
   - `test_format_calls_trims`: 60 calls → length ≤ 255 and ends with `"+N more"` with the right N.
-  - `test_event_data`: keys exactly as Global Constraints; message `"RI1FJL on 20m, CQ zone 17"` for a zone+call match, `"RI1FJL on 20m"` for a call-only match, `"K6JO on 20m, US-CA"` for a state-only match.
+  - `test_event_data`: keys exactly as Global Constraints; message `"Callsign RI1FJL seen, Zone 17 seen"` for a call+zone match, `"Callsign RI1FJL seen"` for call only, `"Zone 5 seen"` for zone only (cqz `"05"`), `"State CA seen"` for `US-CA`, `"State CA-BC seen"` for `CA-BC`, and all three joined in that order.
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement `roster.py`. **Step 4:** Run `pytest tests/test_roster.py -v && ruff check .` → PASS.
 - [ ] **Step 5:** Commit `"Add roster parsing, wanted lists, matching and alert tracking"`.
 
