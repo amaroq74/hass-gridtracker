@@ -138,14 +138,15 @@ roster-derived sensors become unavailable — that is how "the hook stopped" sho
 
 **Wanted rules (HA-side, option A):** a station matches when `callFlags.worked` is not true **and** either its
 callsign is in *wanted callsigns* (case-insensitive exact match) or its `cqz`, parsed as an integer, is in
-*wanted CQ zones*. GridTracker's own `shouldRosterAlert`/`hunting` are ignored for alerting.
+*wanted CQ zones*, or its `state` (ISO 3166-2 code from GridTracker, e.g. `US-CA`, `CA-BC`; `null` outside
+the US/Canada) is in *wanted states*. GridTracker's own `shouldRosterAlert`/`hunting` are ignored for alerting.
 
 **Alerting (decided with the user):** an HA event `gridtracker_wanted_station` fires **once** when a matching
 station first appears in the roster, with data: `call`, `band`, `mode`, `freq`, `cqz` (int), `grid`,
-`dxcc_name`, `distance`, `distance_unit`, `reasons` (subset of `["call", "cq_zone"]`) and `message` (e.g.
-`RI1FJL on 20m, CQ zone 17`). It does not fire again for that station while it remains in consecutive rosters.
+`dxcc_name`, `state`, `distance`, `distance_unit`, `reasons` (subset of `["call", "cq_zone", "state"]`) and
+`message` (e.g. `RI1FJL on 20m, CQ zone 17` or `K6JO on 20m, US-CA`). It does not fire again for that station while it remains in consecutive rosters.
 When the station is absent from an accepted roster, or the roster expires, it is reset and will fire again if
-it reappears. A station matching both rules fires one event with both reasons. Changing the wanted lists
+it reappears. A station matching several rules fires one event with all its reasons. Changing the wanted lists
 re-evaluates the current roster immediately: newly matching stations fire, stations that no longer match are
 dropped (no event).
 
@@ -162,11 +163,13 @@ dropped (no event).
 | `sensor` Last roster | timestamp of the latest accepted roster (GridTracker only) — shows if the hook stopped |
 | `sensor` Wanted calls seen | wanted callsigns currently in the roster, comma separated in order of appearance, empty when none; attributes: per-station details (as the event data) and `count`. Over 255 characters the state is trimmed with `+N more` (attributes stay complete) |
 | `sensor` Wanted CQ zones seen | wanted zones currently heard, comma separated ascending, empty when none; attributes: zone → list of calls heard in it, and `count` |
+| `sensor` Wanted states seen | wanted states currently heard, comma separated ascending, empty when none; attributes: state → list of calls heard in it, and `count` |
 | `text` Wanted callsigns | comma/space separated; normalised to upper case, de-duplicated; stored in the config entry options; change applies to the current roster immediately; max 255 characters (≈35 calls), longer input rejected with an error |
 | `text` Wanted CQ zones | integers 1–40, comma/space separated; same storage, behaviour and limit |
+| `text` Wanted states | comma/space separated; a 2-letter entry means a US state (`CA` → `US-CA`), otherwise the full ISO code (`CA-BC`); upper-cased, must match `^[A-Z]{2}-[A-Z0-9]{1,3}$` after normalising; same storage, behaviour and limit |
 
 There is no binary sensor and no alert-message sensor: automations trigger on the event (for notifications)
-or on the two "seen" sensors (for dashboards/conditions).
+or on the three "seen" sensors (for dashboards/conditions).
 
 Roster-derived sensors are unavailable when GridTracker is off, no roster has been accepted, or the roster
 expired.
@@ -200,7 +203,8 @@ version). GPLv3. Repo description and topics (`hacs`, `hacs-integration`, `home-
 ## Decisions from the builder check
 
 - Re-alerting: per newly appearing wanted station via the event, reset when it leaves the roster (user).
-- Two "seen" sensors replace the binary sensor and message sensor (user).
+- "Seen" sensors replace the binary sensor and message sensor (user).
+- Wanted US states / Canadian provinces added as a third rule, matched on GridTracker's `state` code (user).
 - Roster expiry after 10 min / on idle (designer's call).
 - Last roster wins with several PCs; one PC supported (designer's call).
 - 255-character limit on the wanted lists and seen sensors, with validation / trimming (designer's call).
