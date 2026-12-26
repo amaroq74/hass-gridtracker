@@ -95,7 +95,7 @@ written to `gridtracker-publish.log` next to the hook.
 | Entity | |
 |---|---|
 | `sensor.gridtracker_wsjt_x_state` | `idle`, `listen`, `enabled` (TX enabled) or `transmit` |
-| `sensor.gridtracker_band`, `…_dial_frequency`, `…_mode` | From WSJT-X |
+| `sensor.gridtracker_band`, `…_dial_frequency`, `…_mode` | From WSJT-X; the last values stay while idle, and the band also survives a restart |
 | `sensor.gridtracker_roster_stations` | Stations in the latest roster |
 | `sensor.gridtracker_longest_distance` | Furthest station in the latest roster |
 | `sensor.gridtracker_last_roster` | When the latest roster arrived |
@@ -106,8 +106,10 @@ written to `gridtracker-publish.log` next to the hook.
 | `text.gridtracker_wanted_cq_zones` | e.g. `23, 24` (1–40) |
 | `text.gridtracker_wanted_states` | e.g. `HI, AK, CA-NU` — two letters mean a US state |
 
-The roster sensors become unavailable when no roster has arrived for 10 minutes or WSJT-X goes idle — a quick
-way to see that the hook has stopped. Each wanted list holds up to 255 characters.
+When no roster has arrived for 10 minutes or WSJT-X goes idle, the station count and longest distance go to `0`
+and the wanted sensors to `None` (also shown when nothing wanted is on the air). `sensor.gridtracker_last_roster`
+keeps the time of the last roster, also across restarts, so an old time while you're operating means the hook has
+stopped. Each wanted list holds up to 255 characters.
 
 ## Alerts
 
@@ -139,8 +141,9 @@ automation:
 
 - **Integration keeps retrying with "UDP port … in use"**: something else (an old listener, another
   integration) has the port.
-- **Roster sensors unavailable**: check `gridtracker-publish.log` in the Call Roster Scripts folder, that
-  *Script Enabled* is on, and that hunting is set to Callsign.
+- **Roster sensors stay at `0` / `None` and *Last roster* is old**: check
+  `gridtracker-publish.log` in the Call Roster Scripts folder, that *Script Enabled* is on, and that hunting is
+  set to Callsign.
 - **State stays idle**: WSJT-X's UDP messages aren't reaching Home Assistant's port.
 
 ## License

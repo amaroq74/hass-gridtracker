@@ -1,11 +1,18 @@
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
+
 import pytest
-from homeassistant.const import STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant
+from homeassistant.components.sensor import SensorExtraStoredData
+from homeassistant.const import STATE_UNKNOWN
+from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 from pytest_homeassistant_custom_component.common import (
     async_capture_events,
     async_fire_mqtt_message,
+    async_fire_time_changed,
+    mock_restore_cache_with_extra_data,
 )
 
 from custom_components.gridtracker.const import CONF_USE_GRIDTRACKER, EVENT_WANTED
@@ -72,16 +79,29 @@ async def test_state_sensor_follows_udp(hass: HomeAssistant, free_port):
     assert hass.states.get("sensor.gridtracker_mode").state == "FT8"
 
 
+def _assert_no_roster(hass: HomeAssistant) -> None:
+    assert hass.states.get("sensor.gridtracker_roster_stations").state == "0"
+    assert float(hass.states.get("sensor.gridtracker_longest_distance").state) == 0
+    for entity_id, attr, empty in (
+        ("sensor.gridtracker_wanted_calls_seen", "stations", []),
+        ("sensor.gridtracker_wanted_cq_zones_seen", "zones", {}),
+        ("sensor.gridtracker_wanted_states_seen", "states", {}),
+    ):
+        state = hass.states.get(entity_id)
+        assert state.state == "None", entity_id
+        assert state.attributes["count"] == 0 and state.attributes[attr] == empty
+
+
 @mqtt_timers
-async def test_roster_sensors_unavailable_until_roster(
+async def test_roster_sensors_before_and_after_roster(
     hass: HomeAssistant, mqtt_mock, free_port
 ):
     hass.config.units = (
         US_CUSTOMARY_SYSTEM  # HA shows distances in the user's unit system
     )
     await _gt(hass, free_port)
-    for entity_id in ROSTER:
-        assert hass.states.get(entity_id).state == STATE_UNAVAILABLE, entity_id
+    _assert_no_roster(hass)
+    assert hass.states.get("sensor.gridtracker_last_roster").state == STATE_UNKNOWN
     async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
     await hass.async_block_till_done()
     assert hass.states.get("sensor.gridtracker_roster_stations").state == "3"
@@ -90,8 +110,85 @@ async def test_roster_sensors_unavailable_until_roster(
         float(distance.state) == 1595
         and distance.attributes["unit_of_measurement"] == "mi"
     )
-    assert hass.states.get("sensor.gridtracker_last_roster").state != STATE_UNAVAILABLE
-    assert hass.states.get("sensor.gridtracker_wanted_calls_seen").state == ""
+    assert hass.states.get("sensor.gridtracker_last_roster").state != STATE_UNKNOWN
+    assert hass.states.get("sensor.gridtracker_wanted_calls_seen").state == "None"
+
+
+@mqtt_timers
+async def test_roster_sensors_reset_on_expiry(
+    hass: HomeAssistant, mqtt_mock, free_port
+):
+    await _gt(hass, free_port)
+    await _set_text(hass, "text.gridtracker_wanted_callsigns", "KA0SPM")
+    async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.gridtracker_wanted_calls_seen").state == "KA0SPM"
+    last = hass.states.get("sensor.gridtracker_last_roster").state
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=601))
+    await hass.async_block_till_done()
+    _assert_no_roster(hass)
+    assert hass.states.get("sensor.gridtracker_last_roster").state == last
+
+
+@mqtt_timers
+async def test_roster_sensors_reset_when_wsjtx_goes_silent(
+    hass: HomeAssistant, mqtt_mock, free_port
+):
+    """No Close packet and no further updates: the periodic check resets the values."""
+    await _gt(hass, free_port)
+    await send_udp(hass, free_port, encode_status())
+    async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.gridtracker_roster_stations").state == "3"
+    later = now() + 61
+    with patch("custom_components.gridtracker.time.time", return_value=later):
+        # 20 s past the patched clock: one periodic check, well before roster expiry
+        async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=81))
+        await hass.async_block_till_done()
+        assert hass.states.get("sensor.gridtracker_wsjt_x_state").state == "idle"
+    _assert_no_roster(hass)
+
+
+@mqtt_timers
+async def test_last_roster_restored_after_restart(
+    hass: HomeAssistant, mqtt_mock, free_port
+):
+    received = datetime(2026, 12, 20, 18, 30, tzinfo=UTC)
+    entity_id = "sensor.gridtracker_last_roster"
+    mock_restore_cache_with_extra_data(
+        hass,
+        [
+            (
+                State(entity_id, received.isoformat()),
+                SensorExtraStoredData(received, None).as_dict(),
+            )
+        ],
+    )
+    await _gt(hass, free_port)
+    assert hass.states.get(entity_id).state == received.isoformat()
+    _assert_no_roster(hass)
+
+
+async def test_band_restored_after_restart(hass: HomeAssistant, free_port):
+    entity_id = "sensor.gridtracker_band"
+    mock_restore_cache_with_extra_data(
+        hass,
+        [(State(entity_id, "40m"), SensorExtraStoredData("40m", None).as_dict())],
+    )
+    await setup_entry(hass, make_entry(free_port))
+    assert hass.states.get(entity_id).state == "40m"
+    await send_udp(hass, free_port, encode_status())
+    assert hass.states.get(entity_id).state == "20m"
+
+
+async def test_band_kept_without_dial_frequency(hass: HomeAssistant, free_port):
+    """A frequency of 0 (no radio) keeps the last band; a real one outside the bands doesn't."""
+    await setup_entry(hass, make_entry(free_port))
+    await send_udp(hass, free_port, encode_status())
+    await send_udp(hass, free_port, encode_status(dial=0))
+    assert hass.states.get("sensor.gridtracker_band").state == "20m"
+    await send_udp(hass, free_port, encode_status(dial=70_154_000))
+    assert hass.states.get("sensor.gridtracker_band").state == STATE_UNKNOWN
 
 
 @mqtt_timers
@@ -110,7 +207,7 @@ async def test_wanted_seen_sensors(hass: HomeAssistant, mqtt_mock, free_port):
     }  # W1AC is worked
     await _set_text(hass, "text.gridtracker_wanted_states", "KS")
     assert (
-        hass.states.get("sensor.gridtracker_wanted_states_seen").state == ""
+        hass.states.get("sensor.gridtracker_wanted_states_seen").state == "None"
     )  # W1AC (US-KS) worked
     await _set_text(hass, "text.gridtracker_wanted_states", "MO")
     async_fire_mqtt_message(
@@ -135,7 +232,7 @@ async def test_wanted_edit_reevaluates_roster(
     assert hass.states.get("sensor.gridtracker_wanted_calls_seen").state == "KA0SPM"
     assert len(events) == 1
     await _set_text(hass, "text.gridtracker_wanted_callsigns", "")
-    assert hass.states.get("sensor.gridtracker_wanted_calls_seen").state == ""
+    assert hass.states.get("sensor.gridtracker_wanted_calls_seen").state == "None"
     assert len(events) == 1
     await _set_text(hass, "text.gridtracker_wanted_callsigns", "KA0SPM")
     assert len(events) == 2

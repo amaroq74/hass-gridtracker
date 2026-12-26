@@ -5,10 +5,10 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
@@ -23,6 +23,8 @@ from .entity import GridTrackerEntity
 from .roster import event_data, format_calls
 from .station import STATES
 
+NOTHING_SEEN = "None"  # shown by the wanted sensors; an empty state looks broken
+
 
 def _grouped(
     runtime: GridTrackerRuntime, reason: str, attr: str
@@ -36,10 +38,12 @@ def _grouped(
     return dict(sorted(groups.items()))
 
 
+def _seen(items: list[str]) -> str:
+    return format_calls(items) or NOTHING_SEEN
+
+
 def _calls_seen(runtime: GridTrackerRuntime) -> str:
-    return format_calls(
-        [m.station.call for m in runtime.matches if "call" in m.reasons]
-    )
+    return _seen([m.station.call for m in runtime.matches if "call" in m.reasons])
 
 
 def _calls_attrs(runtime: GridTrackerRuntime) -> dict[str, Any]:
@@ -51,18 +55,20 @@ def _calls_attrs(runtime: GridTrackerRuntime) -> dict[str, Any]:
     return {"count": len(stations), "stations": stations}
 
 
-def _longest(runtime: GridTrackerRuntime) -> float | None:
+def _longest(runtime: GridTrackerRuntime) -> float:
+    if runtime.roster is None:
+        return 0
     distances = [
         s.distance for s in runtime.roster.stations.values() if s.distance is not None
     ]
-    return max(distances, default=None)
+    return max(distances, default=0)
 
 
 @dataclass(frozen=True, kw_only=True)
 class GridTrackerSensorDescription(SensorEntityDescription):
     value: Callable[[GridTrackerRuntime], Any]
     attrs: Callable[[GridTrackerRuntime], dict[str, Any]] | None = None
-    roster: bool = False
+    restore: str | None = None  # runtime attribute to restore after a restart
 
 
 STATION_SENSORS = (
@@ -72,7 +78,9 @@ STATION_SENSORS = (
         options=list(STATES),
         value=lambda rt: rt.state(time.time()),
     ),
-    GridTrackerSensorDescription(key="band", value=lambda rt: rt.station.band),
+    GridTrackerSensorDescription(
+        key="band", restore="last_band", value=lambda rt: rt.band
+    ),
     GridTrackerSensorDescription(
         key="dial_frequency",
         device_class=SensorDeviceClass.FREQUENCY,
@@ -91,32 +99,28 @@ ROSTER_SENSORS = (
     GridTrackerSensorDescription(
         key="roster_stations",
         state_class=SensorStateClass.MEASUREMENT,
-        roster=True,
-        value=lambda rt: len(rt.roster.stations),
+        value=lambda rt: len(rt.roster.stations) if rt.roster else 0,
     ),
     GridTrackerSensorDescription(
         key="longest_distance",
         device_class=SensorDeviceClass.DISTANCE,
         state_class=SensorStateClass.MEASUREMENT,
-        roster=True,
         value=_longest,
     ),
     GridTrackerSensorDescription(
         key="last_roster",
         device_class=SensorDeviceClass.TIMESTAMP,
-        roster=True,
-        value=lambda rt: datetime.fromtimestamp(rt.roster.received, UTC),
+        restore="last_roster",
+        value=lambda rt: rt.last_roster,
     ),
     GridTrackerSensorDescription(
         key="wanted_calls_seen",
-        roster=True,
         value=_calls_seen,
         attrs=_calls_attrs,
     ),
     GridTrackerSensorDescription(
         key="wanted_cq_zones_seen",
-        roster=True,
-        value=lambda rt: format_calls([str(z) for z in _grouped(rt, "cq_zone", "cqz")]),
+        value=lambda rt: _seen([str(z) for z in _grouped(rt, "cq_zone", "cqz")]),
         attrs=lambda rt: {
             "count": len(zones := _grouped(rt, "cq_zone", "cqz")),
             "zones": zones,
@@ -124,8 +128,7 @@ ROSTER_SENSORS = (
     ),
     GridTrackerSensorDescription(
         key="wanted_states_seen",
-        roster=True,
-        value=lambda rt: format_calls(list(_grouped(rt, "state", "state"))),
+        value=lambda rt: _seen(list(_grouped(rt, "state", "state"))),
         attrs=lambda rt: {
             "count": len(states := _grouped(rt, "state", "state")),
             "states": states,
@@ -150,20 +153,26 @@ class GridTrackerSensor(GridTrackerEntity, SensorEntity):
             )
 
     @property
-    def available(self) -> bool:
-        return not self.entity_description.roster or self.runtime.available_roster
-
-    @property
     def native_value(self) -> Any:
-        if not self.available:
-            return None
         return self.entity_description.value(self.runtime)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        if self.entity_description.attrs is None or not self.available:
+        if self.entity_description.attrs is None:
             return None
         return self.entity_description.attrs(self.runtime)
+
+
+class GridTrackerRestoreSensor(GridTrackerSensor, RestoreSensor):
+    """Hands the value from before a restart back to the runtime."""
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        attribute = self.entity_description.restore
+        if getattr(self.runtime, attribute) is None and (
+            last := await self.async_get_last_sensor_data()
+        ):
+            setattr(self.runtime, attribute, last.native_value)
 
 
 async def async_setup_entry(
@@ -173,4 +182,7 @@ async def async_setup_entry(
 ) -> None:
     runtime = entry.runtime_data
     descriptions = STATION_SENSORS + (ROSTER_SENSORS if runtime.use_gridtracker else ())
-    async_add_entities(GridTrackerSensor(runtime, d) for d in descriptions)
+    async_add_entities(
+        (GridTrackerRestoreSensor if d.restore else GridTrackerSensor)(runtime, d)
+        for d in descriptions
+    )

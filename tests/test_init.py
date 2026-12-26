@@ -79,7 +79,7 @@ async def test_roster_message_fires_event_once(
     async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
     await hass.async_block_till_done()
     assert len(events) == 1
-    assert entry.runtime_data.available_roster
+    assert entry.runtime_data.roster is not None
 
 
 @mqtt_timers
@@ -133,11 +133,7 @@ async def test_roster_expires_after_10_minutes(
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=601))
     await hass.async_block_till_done()
     runtime = entry.runtime_data
-    assert (
-        runtime.roster is None
-        and runtime.matches == []
-        and not runtime.available_roster
-    )
+    assert runtime.roster is None and runtime.matches == []
     async_fire_mqtt_message(hass, TOPIC, roster_payload(now()))
     await hass.async_block_till_done()
     assert len(events) == 2

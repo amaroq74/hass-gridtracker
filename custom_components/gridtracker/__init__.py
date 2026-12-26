@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from homeassistant.components import mqtt
@@ -76,6 +76,9 @@ class GridTrackerRuntime:
         self.station = StationTracker(idle_timeout_s=idle_min * 60, silence_s=SILENCE_S)
         self.roster: Roster | None = None
         self.matches: list[Match] = []
+        # Last known values: kept when idle, restored by the sensors after a restart.
+        self.last_roster: datetime | None = None
+        self.last_band: str | None = None
         self._alerts = AlertTracker()
         self._transport: asyncio.DatagramTransport | None = None
         self._cancel_expiry: CALLBACK_TYPE | None = None
@@ -96,8 +99,9 @@ class GridTrackerRuntime:
         return list(self.entry.options.get(CONF_WANTED_STATES, []))
 
     @property
-    def available_roster(self) -> bool:
-        return self.roster is not None
+    def band(self) -> str | None:
+        """Current band, or the last known one while there is no dial frequency."""
+        return self.station.band if self.station.dial_frequency else self.last_band
 
     def state(self, now: float) -> str:
         return self.station.state(now)
@@ -146,6 +150,7 @@ class GridTrackerRuntime:
         if packet is None:
             return
         self.station.update(packet, time.time())
+        self.last_band = self.station.band or self.last_band
         self._check_state()
 
     @callback
@@ -170,6 +175,7 @@ class GridTrackerRuntime:
             _LOGGER.debug("Ignoring roster on %s (invalid or stale)", msg.topic)
             return
         self.roster = roster
+        self.last_roster = datetime.fromtimestamp(roster.received, UTC)
         self._cancel_timer()
         self._cancel_expiry = async_call_later(
             self.hass, ROSTER_MAX_AGE_S, self._expire_later
