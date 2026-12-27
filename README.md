@@ -11,6 +11,9 @@ haven't worked yet shows up in [GridTracker2](https://gridtracker.org/)'s call r
   listing the wanted calls, zones and states currently on the air.
 - GridTracker2 is optional. Without it you still get the WSJT-X station state.
 
+This is an unofficial, community-made integration. It is not affiliated with or endorsed by the GridTracker or
+WSJT-X projects.
+
 ## How it works
 
 ```
