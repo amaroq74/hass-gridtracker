@@ -14,6 +14,8 @@ haven't worked yet shows up in [GridTracker2](https://gridtracker.org/)'s call r
 This is an unofficial, community-made integration. It is not affiliated with or endorsed by the GridTracker or
 WSJT-X projects.
 
+See the [project page](https://n6amq.com/gridtracker/) for a write-up, including the sign in my shack that it drives.
+
 ## How it works
 
 ```
