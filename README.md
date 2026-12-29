@@ -35,8 +35,9 @@ you want and whether you've worked it (from GridTracker's `worked` flag).
 
 ### 1. The integration
 
-1. In HACS, open the menu → **Custom repositories**, add `https://github.com/amaroq74/hass-gridtracker` as an
-   **Integration**, install **GridTracker**, and restart Home Assistant.
+1. In [HACS](https://hacs.xyz/), search for **GridTracker**, download it, and restart Home Assistant.
+   (If it doesn't show up, open the HACS menu → **Custom repositories** and add
+   `https://github.com/amaroq74/hass-gridtracker` as an **Integration**.)
 2. **Settings → Devices & services → Add integration → GridTracker.**
 
 | Setting | Default | |
